@@ -17,7 +17,8 @@ ICBM_MICI_DESCRIPTION = (
   "SET- before curves and RES+ back to your set speed, never above it, never under 20 mph. Change while parked."
 )
 
-FEATURE_LIMIT, FEATURE_STOPS, FEATURE_HOLD = 2, 4, 8  # bit 1 reserved (slower-car-ahead, not shipped)
+FEATURE_LEAD, FEATURE_LIMIT, FEATURE_STOPS, FEATURE_HOLD = 1, 2, 4, 8
+ICBM_LEAD_KEY = "NissanRogueIcbmLead"
 ICBM_LIMIT_KEY = "NissanRogueIcbmSpeedLimit"
 ICBM_LIMIT_OFFSET_KEY = "NissanRogueIcbmSpeedLimitOffset"
 ICBM_STOPS_KEY = "NissanRogueIcbmStops"
@@ -43,6 +44,14 @@ ICBM_HOLD_DESCRIPTION = " ".join((
 ICBM_LIMIT_MICI_TITLE = "rogue: speed limit"
 ICBM_STOPS_MICI_TITLE = "rogue: lights / stops"
 ICBM_HOLD_MICI_TITLE = "rogue: no RES while slowing"
+ICBM_LEAD_TITLE = "Rogue Cruise Buttons: Camera-First Car Ahead"
+ICBM_LEAD_DESCRIPTION = " ".join((
+  "When the camera sees a car ahead in your lane that you are closing in on (confirmed over several frames), openpilot",
+  "taps SET- toward its speed before ProPILOT reacts, stops tapping once ProPILOT is slowing on its own, and taps RES+",
+  "back up when the road is clear. It only taps buttons: it never brakes, never fakes a car, and ProPILOT's radar",
+  "and emergency braking stay in charge. Tuned to catch as much as possible, so expect some needless slow-downs."))
+ICBM_LEAD_DESCRIPTION += ICBM_NOTE
+ICBM_LEAD_MICI_TITLE = "rogue: camera car ahead"
 ICBM_MICI_NOTE = " Active mode only. Change while parked."
 
 
@@ -56,7 +65,8 @@ def _get_bool(params, key) -> bool:
 def read_features(params) -> int:
   return ((FEATURE_LIMIT if _get_bool(params, ICBM_LIMIT_KEY) else 0) |
           (FEATURE_STOPS if _get_bool(params, ICBM_STOPS_KEY) else 0) |
-          (FEATURE_HOLD if _get_bool(params, ICBM_HOLD_KEY) else 0))
+          (FEATURE_HOLD if _get_bool(params, ICBM_HOLD_KEY) else 0) |
+          (FEATURE_LEAD if _get_bool(params, ICBM_LEAD_KEY) else 0))
 
 
 def read_limit_offset(params) -> int:

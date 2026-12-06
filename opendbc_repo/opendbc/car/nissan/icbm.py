@@ -127,8 +127,9 @@ class Status:
   curve_target_mph: float = 0.0  # per-source targets, logging only (0 = none)
   limit_target_mph: float = 0.0
   stop_target_mph: float = 0.0
+  lead_target_mph: float = 0.0
   limit_mph: int = 0
-  features: int = 0             # 2 speed limit, 4 stops, 8 hold-while-slowing (bit 1 reserved)
+  features: int = 0             # 1 camera-first car ahead, 2 speed limit, 4 stops, 8 hold-while-slowing
   hold_up: bool = False         # runtime says the car is slowing for something ahead: no RES+ taps now
 
 

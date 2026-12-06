@@ -148,7 +148,9 @@ class DeveloperLayoutMici(NavScroller):
       for key, title, desc in ((icbm_s.ICBM_LIMIT_KEY, icbm_s.ICBM_LIMIT_MICI_TITLE, "Lowers set speed to the posted limit when known."),
                                (icbm_s.ICBM_STOPS_KEY, icbm_s.ICBM_STOPS_MICI_TITLE, "Eases off toward 20 mph for a red light / stop ahead."),
                                (icbm_s.ICBM_HOLD_KEY, icbm_s.ICBM_HOLD_MICI_TITLE,
-                                "No RES+ taps while braking or slowing for a stop or a car ahead."))
+                                "No RES+ taps while braking or slowing for a stop or a car ahead."),
+                               (icbm_s.ICBM_LEAD_KEY, icbm_s.ICBM_LEAD_MICI_TITLE,
+                                "SET- early when the camera sees a car ahead you are closing in on. Taps only."))
     ]
     for item in self._icbm_feature_toggles:
       item.set_enabled(lambda: ui_state.is_offroad())

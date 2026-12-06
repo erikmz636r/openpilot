@@ -116,36 +116,57 @@ class LimitPlanner:
 
 
 # ---------------------------------------------------------------- red light / stop ahead
+# There is no traffic-light detector anywhere in this pipeline: a "red light" is the driving model's own
+# plan to stop (e2e). Stop signs also have StarPilot's vision box detector (slcVisionObservation.stopSigns).
 STOP_MIN_SPEED = 9.0           # m/s (20 mph): below that the 20 mph floor makes this moot
 STOP_TIME_S = 7.7              # StarPilot CEM model-stop time: horizon shorter than v * this
 STOP_END_RATIO = 0.35          # model plans to end below 35% of its current speed ...
 STOP_END_MS = 4.5              # ... or below this
+STOP_SIGN_END_RATIO = 0.6      # with a confirmed stop sign the plan only has to slow this much
 STOP_MAX_YAW = 0.3             # rad over the plan: more is a turn/curve (curve target owns it)
-STOP_HOLD_S = 1.0
-STOP_RELEASE_S = 1.5
+STOP_WINDOW = 20               # model frames (1 s) of voting; single frames flicker (drive 5 n14)
+STOP_ON_VOTES = 10             # >= 50% of the window to act (recall first: Erik prefers an extra slow-down to a miss)
+STOP_OFF_VOTES = 6             # <= 30% of the window ...
+STOP_RELEASE_S = 1.5           # ... for this long to let go (hysteresis)
 STOP_LEAD_MARGIN_M = 15.0
+STOP_LEAD_BRAKE_DIST_M = 100.0  # a car ahead this close that is braking: its stop, not a light
+STOP_LEAD_BRAKE_A = -1.0
+STOP_SIGN_CONF = 0.70          # StarPilot stop-sign detector confidence ...
+STOP_SIGN_FRAMES = 4           # ... in this many of the last SIGN_WINDOW frames (logos/yield flash once)
+STOP_SIGN_WINDOW = 40          # 2 s
 
 
 class StopPlanner:
   """Lead-less model stop (red light / stop sign ahead): the driving model plans to come to (near) a
-  stop within its horizon with no car in front. Lowers the set speed early so ProPILOT eases off;
-  it cannot stop the car (20 mph floor) - the driver brakes."""
+  stop within its horizon with no car in front, confirmed over several frames. Lowers the set speed early
+  so ProPILOT eases off; it cannot stop the car (20 mph floor) - the driver brakes."""
 
   def __init__(self):
     self.active = False
-    self.cond_since = 0
+    self.votes: list[bool] = []
+    self.signs: list[bool] = []
     self.clear_since = 0
     self.target_mph = math.inf
     self.suppressed = False       # driver override: wait until this stop has cleared
 
   def override(self, now: int) -> None:
-    if self.active or self.cond_since:
+    if self.active or any(self.votes):
       self.suppressed = True
-    self.active, self.target_mph, self.cond_since = False, math.inf, 0
+    self.active, self.target_mph = False, math.inf
+    self.votes = []
 
-  def update(self, v: float, model, lead, now: int, ok: bool) -> float:
+  @staticmethod
+  def _push(buf: list, x: bool, n: int) -> None:
+    buf.append(bool(x))
+    if len(buf) > n:
+      del buf[0]
+
+  def update(self, v: float, model, lead, now: int, ok: bool, sign_conf: float = 0.0) -> float:
     cond = False
     d_stop = math.inf
+    sc = float(sign_conf) if math.isfinite(sign_conf) else 0.0
+    self._push(self.signs, ok and sc >= STOP_SIGN_CONF, STOP_SIGN_WINDOW)
+    sign = sum(self.signs) >= STOP_SIGN_FRAMES
     if ok and model is not None and v >= STOP_MIN_SPEED:
       vx = list(model.velocity.x)
       px = list(model.position.x)
@@ -154,33 +175,114 @@ class StopPlanner:
         v0, vend, xend = float(vx[0]), float(vx[-1]), float(px[-1])
         i = next((k for k, s in enumerate(vx) if s < 1.5), len(vx) - 1)
         d_stop = float(px[i])
-        lead_near = (lead is not None and bool(lead.present) and float(lead.modelProb) > 0.5 and
-                     float(lead.dRel) < xend + STOP_LEAD_MARGIN_M)
-        cond = (math.isfinite(v0) and v0 > 1.0 and xend < STOP_TIME_S * v0 and vend <= max(STOP_END_MS, STOP_END_RATIO * v0)
-                and abs(float(yaw[-1])) < STOP_MAX_YAW and not lead_near)
+        lead_ok = lead is not None and bool(lead.present) and float(lead.modelProb) > 0.5
+        lead_near = lead_ok and float(lead.dRel) < xend + STOP_LEAD_MARGIN_M
+        lead_braking = lead_ok and float(lead.dRel) < STOP_LEAD_BRAKE_DIST_M and float(getattr(lead, "aLeadK", 0.0)) < STOP_LEAD_BRAKE_A
+        end_ok = vend <= max(STOP_END_MS, (STOP_SIGN_END_RATIO if sign else STOP_END_RATIO) * v0)
+        cond = (math.isfinite(v0) and v0 > 1.0 and xend < STOP_TIME_S * v0 and end_ok
+                and abs(float(yaw[-1])) < STOP_MAX_YAW and not lead_near and not lead_braking)
+    self._push(self.votes, cond, STOP_WINDOW)
+    n = sum(self.votes)
     if self.suppressed:
-      if cond:
+      if n > STOP_OFF_VOTES:
         self.clear_since = 0
         return math.inf
       self.clear_since = self.clear_since or now
       if now - self.clear_since < STOP_RELEASE_S * 1e9:
         return math.inf
       self.suppressed, self.clear_since = False, 0
-    if cond:
+    if not ok or v < STOP_MIN_SPEED * 0.5:
+      self.active, self.target_mph, self.clear_since = False, math.inf, 0
+    elif not self.active and n >= STOP_ON_VOTES:
+      self.active, self.clear_since = True, 0
+    elif self.active and n <= STOP_OFF_VOTES:
+      self.clear_since = self.clear_since or now
+      if now - self.clear_since >= STOP_RELEASE_S * 1e9:
+        self.active, self.target_mph, self.clear_since = False, math.inf, 0
+    elif self.active:
       self.clear_since = 0
-      self.cond_since = self.cond_since or now
-      if now - self.cond_since >= STOP_HOLD_S * 1e9:
-        self.active = True
-    else:
-      self.cond_since = 0
-      if self.active:
-        self.clear_since = self.clear_since or now
-        if not ok or now - self.clear_since >= STOP_RELEASE_S * 1e9:
-          self.active, self.target_mph = False, math.inf
     if self.active and cond:
       raw = math.sqrt(2.0 * PLAN_DECEL * max(d_stop - v * BASE_REACTION_S - 5.0, 0.0)) * MS_TO_MPH
       self.target_mph = min(self.target_mph, max(raw, self.target_mph - DOWN_MPH_S * 0.05)) if math.isfinite(self.target_mph) \
         else max(raw, v * MS_TO_MPH - 2.0)
+    return self.target_mph if self.active else math.inf
+
+
+# ---------------------------------------------------------------- camera-first car ahead
+# radarUnavailable on this car: openpilot never sees ProPILOT's radar, and radarState leads are the vision
+# model's own. This planner reads the vision lead (modelV2.leadsV3[0]) directly and, once it is confirmed
+# over several frames and closing in, lowers the set speed toward the lead's speed with SET- taps before
+# ProPILOT reacts. Once ProPILOT is slowing on its own it stops lowering (no fighting its following);
+# when the lead is gone or no longer closing the target ends and the controller taps RES+ back up.
+LEAD_PROB = 0.5
+LEAD_MAX_DIST_M = 110.0        # camera lead detection is reliable to about here
+LEAD_WINDOW = 10               # model frames (0.5 s)
+LEAD_ON_FRAMES = 6             # confirmed in >= 6 of 10 (shadows / signs flash for a frame or two)
+LEAD_CLOSING_MS = 1.0          # closing faster than this ...
+LEAD_TTC_S = 25.0              # ... and reached within this long (recall first: Erik prefers an extra slow-down to a miss)
+LEAD_MARGIN_MPH = 2.0          # target = lead speed + this (ProPILOT follows from there)
+LEAD_PP_DECEL = -0.5           # aEgo: ProPILOT is slowing on its own -> hand off, stop lowering
+LEAD_RELEASE_S = 2.0           # not confirmed / not closing this long -> target ends
+
+
+class LeadPlanner:
+  def __init__(self):
+    self.votes: list[bool] = []
+    self.active = False
+    self.target_mph = math.inf
+    self.clear_since = 0
+    self.suppressed = False
+    self.handoff = False
+
+  def override(self) -> None:
+    if self.active:
+      self.suppressed = True
+    self.active, self.target_mph, self.handoff = False, math.inf, False
+
+  def update(self, v: float, a_ego: float, model, now: int, ok: bool) -> float:
+    seen = closing = False
+    v_lead = math.inf
+    try:
+      leads = list(model.leadsV3) if ok and model is not None else []
+      if leads:
+        ld = leads[0]
+        prob, x, vl = float(ld.prob), float(ld.x[0]), float(ld.v[0])
+        if math.isfinite(prob) and math.isfinite(x) and math.isfinite(vl) and prob >= LEAD_PROB and 0.0 < x <= LEAD_MAX_DIST_M:
+          seen = True
+          v_lead = max(vl, 0.0)
+          dv = v - v_lead
+          closing = dv > LEAD_CLOSING_MS and x / dv < LEAD_TTC_S
+    except (AttributeError, IndexError, TypeError, ValueError):
+      seen = closing = False
+    self.votes.append(seen and closing)
+    if len(self.votes) > LEAD_WINDOW:
+      del self.votes[0]
+    confirmed = sum(self.votes) >= LEAD_ON_FRAMES
+    if self.suppressed:
+      if confirmed:
+        self.clear_since = 0
+        return math.inf
+      self.clear_since = self.clear_since or now
+      if now - self.clear_since < LEAD_RELEASE_S * 1e9:
+        return math.inf
+      self.suppressed, self.clear_since = False, 0
+    if not ok or v < STOP_MIN_SPEED * 0.5:
+      self.active, self.target_mph, self.handoff, self.clear_since = False, math.inf, False, 0
+      return math.inf
+    if confirmed:
+      self.clear_since = 0
+      if not self.active:
+        self.active, self.handoff = True, False
+        self.target_mph = v * MS_TO_MPH - 2.0  # start just under actual speed
+      if math.isfinite(a_ego) and a_ego < LEAD_PP_DECEL:
+        self.handoff = True  # ProPILOT is on it: hold where we are, do not stack more SET- on its braking
+      if not self.handoff:
+        goal = max(v_lead * MS_TO_MPH + LEAD_MARGIN_MPH, 0.0)
+        self.target_mph = max(goal, self.target_mph - DOWN_MPH_S * 0.05)
+    elif self.active:
+      self.clear_since = self.clear_since or now
+      if now - self.clear_since >= LEAD_RELEASE_S * 1e9:
+        self.active, self.target_mph, self.handoff, self.clear_since = False, math.inf, False, 0
     return self.target_mph if self.active else math.inf
 
 

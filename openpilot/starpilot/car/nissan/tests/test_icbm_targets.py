@@ -124,7 +124,7 @@ def run_stop(p, model, n, v=20.0, ld=None, t0=SEC, ok=True):
 def test_stop_needs_sustained_detection_and_only_goes_down():
   p = StopPlanner()
   m = stop_model(20.0, 110.0, 0.5)
-  out, now = run_stop(p, m, 15)  # 0.75 s
+  out, now = run_stop(p, m, 8)  # 0.4 s: not yet confirmed (10 of 20 frames needed)
   assert all(math.isinf(x) for x in out)
   out, now = run_stop(p, m, 60, t0=now)
   fin = [x for x in out if math.isfinite(x)]
@@ -149,7 +149,7 @@ def test_stop_releases_with_hysteresis_and_on_override():
   go = stop_model(20.0, 200.0, 20.0)
   out, now = run_stop(p, go, 20, t0=now)  # 1 s clear: still held
   assert math.isfinite(out[-1])
-  out, now = run_stop(p, go, 20, t0=now)
+  out, now = run_stop(p, go, 40, t0=now)  # votes drain, then 1.5 s clear
   assert math.isinf(out[-1])
   out, now = run_stop(p, stop_model(20.0, 110.0, 0.5), 60, t0=now)
   assert math.isfinite(out[-1])
@@ -168,7 +168,7 @@ class Params:
 def test_features_default_off_and_offset_validated():
   assert S.read_features(Params({})) == 0
   assert S.read_features(Params({S.ICBM_LIMIT_KEY: True, S.ICBM_STOPS_KEY: True})) == S.FEATURE_LIMIT | S.FEATURE_STOPS
-  assert S.read_features(Params({"NissanRogueIcbmLead": True})) == 0  # not shipped
+  assert S.read_features(Params({"NissanRogueIcbmLead": True})) == S.FEATURE_LEAD == 1
   assert S.read_features(Params({S.ICBM_HOLD_KEY: True})) == S.FEATURE_HOLD == 8
   assert S.read_limit_offset(Params({S.ICBM_LIMIT_OFFSET_KEY: 5})) == 5
   assert S.read_limit_offset(Params({S.ICBM_LIMIT_OFFSET_KEY: 4})) == 0
@@ -193,7 +193,7 @@ def test_features_only_in_active(monkeypatch):
   r = rt.configure(card(S.ICBM_WATCH), [])
   assert r is not None and r.features == 0 and r.sm.services == ['modelV2']
   r = rt.configure(card(S.ICBM_ACTIVE), [])
-  assert r is not None and r.features == 14 and set(r.sm.services) == {'modelV2', 'radarState', 'slcState'}
+  assert r is not None and r.features == 14 and set(r.sm.services) == {'modelV2', 'radarState', 'slcState', 'slcVisionObservation'}
 
 
 class SM:
@@ -332,3 +332,114 @@ def test_runtime_without_hold_feature_never_holds():
   card.rogue_icbm = runtime
   runtime.update(card, NS(vEgo=29.0, aEgo=-2.0), None, SEC + DT)
   assert card.rogue_icbm is runtime and not cc.icbm.hold_up
+
+
+# ------------------------------------------------------------------ round 8: stops with voting, signs, braking lead
+def test_stop_survives_flicker_that_used_to_reset_it():
+  # drive 5 n14: the condition flickered every few frames and the old 1 s consecutive hold never fired.
+  p = StopPlanner()
+  stop, go = stop_model(20.0, 110.0, 0.5), stop_model(20.0, 200.0, 20.0)
+  now, out = SEC, []
+  for k in range(80):
+    o, now = run_stop(p, go if k % 4 == 3 else stop, 1, t0=now)
+    out += o
+  assert any(math.isfinite(x) for x in out)
+
+
+def test_stop_single_frame_blips_do_nothing():
+  p = StopPlanner()
+  stop, go = stop_model(20.0, 110.0, 0.5), stop_model(20.0, 200.0, 20.0)
+  now, out = SEC, []
+  for k in range(200):
+    o, now = run_stop(p, stop if k % 5 == 0 else go, 1, t0=now)
+    out += o
+  assert all(math.isinf(x) for x in out)
+
+
+def test_stop_braking_car_ahead_is_not_a_light():
+  p = StopPlanner()
+  out, _ = run_stop(p, stop_model(20.0, 110.0, 0.5), 100, ld=lead(90.0, 15.0, a=-2.0))
+  assert all(math.isinf(x) for x in out)
+
+
+def test_confirmed_stop_sign_accepts_a_milder_plan():
+  mild = stop_model(20.0, 110.0, 10.0)  # plan ends at 50%: not a stop on its own
+  p = StopPlanner()
+  out, now = run_stop(p, mild, 100)
+  assert all(math.isinf(x) for x in out)
+  p2, now2, out2 = StopPlanner(), SEC, []
+  for _ in range(100):
+    now2 += DT
+    out2.append(p2.update(20.0, mild, None, now2, True, 0.9))
+  assert any(math.isfinite(x) for x in out2)
+  # one flash of a sign (logo / yield shape) is not enough
+  p3, now3, out3 = StopPlanner(), SEC, []
+  for k in range(100):
+    now3 += DT
+    out3.append(p3.update(20.0, mild, None, now3, True, 0.9 if k == 50 else 0.0))
+  assert all(math.isinf(x) for x in out3)
+
+
+# ------------------------------------------------------------------ round 8: camera-first car ahead
+from openpilot.starpilot.car.nissan.icbm_targets import LeadPlanner
+
+
+def vlead(x, v, prob=0.9):
+  return NS(leadsV3=[NS(prob=prob, x=[x], v=[v], a=[0.0])])
+
+
+def run_lead(p, frames, v=25.0, a_ego=0.0, t0=SEC):
+  out, now = [], t0
+  for m in frames:
+    now += DT
+    out.append(p.update(v, a_ego, m, now, True))
+  return out, now
+
+
+def test_lead_confirmed_closing_car_lowers_target_toward_its_speed():
+  p = LeadPlanner()
+  out, now = run_lead(p, [vlead(80.0, 18.0)] * 5)
+  assert all(math.isinf(x) for x in out)  # 5 frames: not confirmed yet
+  out, now = run_lead(p, [vlead(80.0, 18.0)] * 80, t0=now)
+  fin = [x for x in out if math.isfinite(x)]
+  assert fin and all(b <= a + 1e-9 for a, b in zip(fin, fin[1:], strict=False))
+  assert abs(fin[-1] - (18.0 * MS_TO_MPH + 2.0)) < 0.5
+
+
+def test_lead_flicker_shadow_sign_and_slower_than_us_only_far_do_nothing():
+  for frames in ([vlead(60.0, 10.0) if k % 4 == 0 else NS(leadsV3=[]) for k in range(200)],   # shadow / sign blips
+                 [vlead(60.0, 10.0, prob=0.3)] * 200,                                          # low confidence
+                 [vlead(150.0, 10.0)] * 200,                                                   # beyond camera range
+                 [vlead(60.0, 25.0)] * 200):                                                   # same speed: following
+    p = LeadPlanner()
+    out, _ = run_lead(p, frames)
+    assert all(math.isinf(x) for x in out)
+
+
+def test_lead_hands_off_once_propilot_slows_and_releases_when_clear():
+  p = LeadPlanner()
+  out, now = run_lead(p, [vlead(80.0, 15.0)] * 20)
+  held = out[-1]
+  assert math.isfinite(held)
+  out, now = run_lead(p, [vlead(70.0, 15.0)] * 40, a_ego=-1.0, t0=now)  # ProPILOT braking: no more lowering
+  assert all(abs(x - held) < 1e-9 for x in out)
+  out, now = run_lead(p, [NS(leadsV3=[])] * 30, t0=now)  # 1.5 s gone: still held
+  assert math.isfinite(out[-1])
+  out, now = run_lead(p, [NS(leadsV3=[])] * 20, t0=now)
+  assert math.isinf(out[-1])  # -> controller taps RES+ back up
+
+
+def test_lead_driver_override_waits_for_clear():
+  p = LeadPlanner()
+  out, now = run_lead(p, [vlead(80.0, 15.0)] * 20)
+  assert math.isfinite(out[-1])
+  p.override()
+  out, now = run_lead(p, [vlead(75.0, 15.0)] * 100, t0=now)
+  assert all(math.isinf(x) for x in out)
+
+
+def test_lead_bad_model_is_ignored():
+  p = LeadPlanner()
+  bad = NS(leadsV3=[NS(prob=float('nan'), x=[50.0], v=[5.0], a=[0.0])])
+  out, _ = run_lead(p, [bad, None, NS()] * 50)
+  assert all(math.isinf(x) for x in out)

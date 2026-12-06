@@ -9,9 +9,9 @@ import math
 
 import numpy as np
 
-from openpilot.starpilot.car.nissan.icbm_settings import (FEATURE_HOLD, FEATURE_LIMIT, FEATURE_STOPS, ICBM_ACTIVE,
+from openpilot.starpilot.car.nissan.icbm_settings import (FEATURE_HOLD, FEATURE_LEAD, FEATURE_LIMIT, FEATURE_STOPS, ICBM_ACTIVE,
                                                         ICBM_OFF, ICBM_WATCH, read_features, read_limit_offset, read_mode)
-from openpilot.starpilot.car.nissan.icbm_targets import LIMIT_FRESH_NS, HoldPlanner, LimitPlanner, SpeedScale, StopPlanner
+from openpilot.starpilot.car.nissan.icbm_targets import LIMIT_FRESH_NS, HoldPlanner, LeadPlanner, LimitPlanner, SpeedScale, StopPlanner
 
 MS_TO_MPH = 2.2369362920544
 
@@ -146,10 +146,10 @@ def disable(card, where: str) -> None:
 
 
 class IcbmRuntime:
-  """features: bitmask of opt-in extras (FEATURE_LIMIT / FEATURE_STOPS / FEATURE_HOLD), Active only."""
+  """features: bitmask of opt-in extras (FEATURE_LEAD / FEATURE_LIMIT / FEATURE_STOPS / FEATURE_HOLD), Active only."""
 
   def __init__(self, mode: int, sm=None, features: int = 0, limit_offset_mph: int = 0):
-    self.features = int(features) & (FEATURE_LIMIT | FEATURE_STOPS | FEATURE_HOLD)
+    self.features = int(features) & (FEATURE_LEAD | FEATURE_LIMIT | FEATURE_STOPS | FEATURE_HOLD)
     if sm is None:
       from openpilot.cereal import messaging
       services = ['modelV2']
@@ -157,6 +157,8 @@ class IcbmRuntime:
         services.append('radarState')  # red light vs a car stopped ahead; car closing in (hold)
       if self.features & FEATURE_LIMIT:
         services.append('slcState')
+      if self.features & FEATURE_STOPS:
+        services.append('slcVisionObservation')  # StarPilot's stop-sign box detector
       sm = messaging.SubMaster(services)
     self.mode = mode
     self.sm = sm
@@ -165,6 +167,8 @@ class IcbmRuntime:
     self.limit = LimitPlanner(limit_offset_mph)
     self.stops = StopPlanner()
     self.hold = HoldPlanner()
+    self.lead = LeadPlanner()
+    self.lead_t = math.inf
     self.stop_t = math.inf
     self.prev_car_set = 0
 
@@ -174,6 +178,18 @@ class IcbmRuntime:
     raised = int(getattr(st, 'state', 0)) == 2 and self.prev_car_set > 0 and car_set > self.prev_car_set  # 2 = YIELD
     self.prev_car_set = car_set
     return raised
+
+  def _stop_sign_conf(self, now_ns: int) -> float:
+    """Best fresh StarPilot stop-sign detection confidence (0 when none / stale / not subscribed)."""
+    try:
+      if not self._fresh('slcVisionObservation', now_ns, 1_000_000_000):
+        return 0.0
+      s = self.sm['slcVisionObservation'].vision.stopSigns
+      if str(s.status) != 'valid':
+        return 0.0
+      return max((float(d.confidence) for d in s.detections), default=0.0)
+    except Exception:
+      return 0.0
 
   def _fresh(self, name: str, now_ns: int, max_age_ns: int) -> bool:
     return bool(self.sm.seen[name] and self.sm.valid[name] and 0 <= int(now_ns) - int(self.sm.logMonoTime[name]) <= max_age_ns)
@@ -208,12 +224,14 @@ class IcbmRuntime:
           self.limit.override()
           self.stops.override(now)
           self.stop_t = math.inf
+          self.lead.override()
+          self.lead_t = math.inf
         extra = math.inf
         if self.features & FEATURE_STOPS:
           radar_ok = self._fresh('radarState', now, MODEL_MAX_AGE_NS)
           lead = self.sm['radarState'].leadOne if radar_ok else None
           if not model_ok or model_new:
-            self.stop_t = self.stops.update(v, model, lead, now, model_ok and radar_ok)
+            self.stop_t = self.stops.update(v, model, lead, now, model_ok and radar_ok, self._stop_sign_conf(now))
           extra = min(extra, self.stop_t)
         if self.features & FEATURE_LIMIT:
           slc_ok = self._fresh('slcState', now, LIMIT_FRESH_NS)
@@ -222,6 +240,11 @@ class IcbmRuntime:
           st.limit_mph = int(self.limit.limit)
           extra = min(extra, lim_t)
         st.stop_target_mph = _finite_or0(self.stop_t) if self.features & FEATURE_STOPS else 0.0
+        if self.features & FEATURE_LEAD:
+          if not model_ok or model_new:
+            self.lead_t = self.lead.update(v, float(cs.aEgo), model, now, model_ok)
+          extra = min(extra, self.lead_t)
+          st.lead_target_mph = _finite_or0(self.lead_t)
         if self.features & FEATURE_HOLD:
           if model_ok and model_new:
             self.hold.observe_model(model)
@@ -311,3 +334,4 @@ def fill_rogue_icbm(state, status) -> None:
   msg.stopTargetMph = finite(getattr(status, "stop_target_mph", 0.0))
   msg.limitMph = max(0, min(int(getattr(status, "limit_mph", 0)), 255))
   msg.holdUp = bool(getattr(status, "hold_up", False))
+  msg.leadTargetMph = finite(getattr(status, "lead_target_mph", 0.0))

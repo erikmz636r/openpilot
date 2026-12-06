@@ -251,6 +251,7 @@ struct StarPilotCarState @0xf35cc4560bbf6ec2 {
     stopTargetMph @19 :Float32;
     limitMph @20 :UInt8;         # posted limit in use (0 = unknown)
     holdUp @21 :Bool;            # hold-while-slowing feature is blocking RES+ taps right now
+    leadTargetMph @22 :Float32;  # camera-first car-ahead target (0 = none)
   }
 
   struct ProPilotLong {
