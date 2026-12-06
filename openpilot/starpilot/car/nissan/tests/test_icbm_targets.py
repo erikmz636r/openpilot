@@ -124,7 +124,7 @@ def run_stop(p, model, n, v=20.0, ld=None, t0=SEC, ok=True):
 def test_stop_needs_sustained_detection_and_only_goes_down():
   p = StopPlanner()
   m = stop_model(20.0, 110.0, 0.5)
-  out, now = run_stop(p, m, 8)  # 0.4 s: not yet confirmed (10 of 20 frames needed)
+  out, now = run_stop(p, m, 8)  # 0.4 s: not yet confirmed (14 of 20 frames needed)
   assert all(math.isinf(x) for x in out)
   out, now = run_stop(p, m, 60, t0=now)
   fin = [x for x in out if math.isfinite(x)]
@@ -384,8 +384,8 @@ def test_confirmed_stop_sign_accepts_a_milder_plan():
 from openpilot.starpilot.car.nissan.icbm_targets import LeadPlanner
 
 
-def vlead(x, v, prob=0.9):
-  return NS(leadsV3=[NS(prob=prob, x=[x], v=[v], a=[0.0])])
+def vlead(x, v, prob=0.9, y=0.0, v2=None):
+  return NS(leadsV3=[NS(prob=prob, x=[x, x], y=[y, y], v=[v, v if v2 is None else v2], a=[0.0, 0.0])])
 
 
 def run_lead(p, frames, v=25.0, a_ego=0.0, t0=SEC):
@@ -442,4 +442,79 @@ def test_lead_bad_model_is_ignored():
   p = LeadPlanner()
   bad = NS(leadsV3=[NS(prob=float('nan'), x=[50.0], v=[5.0], a=[0.0])])
   out, _ = run_lead(p, [bad, None, NS()] * 50)
+  assert all(math.isinf(x) for x in out)
+
+
+# ------------------------------------------------------------------ round 9: stops
+def with_extras(m, accel=None, lead_prob=None, lead_x=60.0):
+  """stop_model plus the modelV2 fields round 9 reads: action.desiredAcceleration and leadsV3[0]."""
+  if accel is not None:
+    m.action = NS(desiredAcceleration=accel)
+  if lead_prob is not None:
+    m.leadsV3 = [NS(prob=lead_prob, x=[lead_x], y=[0.0], v=[0.0], a=[0.0])]
+  return m
+
+
+def test_stop_short_plan_flicker_is_ignored():
+  # 0.65 s bursts of a stop plan with 0.35 s gaps: 13 of 20 frames, below the 14 needed (round 8 acted on 10)
+  p = StopPlanner()
+  stop, go = stop_model(20.0, 110.0, 0.5), stop_model(20.0, 200.0, 20.0)
+  out, now = [], SEC
+  for k in range(200):
+    now += DT
+    out.append(p.update(20.0, stop if k % 20 < 13 else go, None, now, True))
+  assert all(math.isinf(x) for x in out)
+
+
+def test_stop_faint_camera_car_ahead_is_a_car_stop():
+  p = StopPlanner()
+  out, _ = run_stop(p, with_extras(stop_model(20.0, 110.0, 0.5), lead_prob=0.4, lead_x=70.0), 100)
+  assert all(math.isinf(x) for x in out)  # radarState would not show it (prob < 0.5), the model does
+  p = StopPlanner()
+  out, _ = run_stop(p, with_extras(stop_model(20.0, 110.0, 0.5), lead_prob=0.1, lead_x=70.0), 100)
+  assert math.isfinite(out[-1])  # a faint ghost does not block a real stop
+
+
+def test_stop_early_stage_needs_the_model_to_want_to_brake_for_2_5_s():
+  slowing = stop_model(20.0, 150.0, 13.0)  # plan ends at 65% of speed: not a full stop yet
+  p = StopPlanner()
+  out, _ = run_stop(p, slowing, 100)
+  assert all(math.isinf(x) for x in out)  # no braking wish: nothing
+  p = StopPlanner()
+  m = with_extras(stop_model(20.0, 150.0, 13.0), accel=-0.6)
+  out, now = run_stop(p, m, 44)
+  assert all(math.isinf(x) for x in out)  # 2.2 s: not yet
+  out, now = run_stop(p, m, 60, t0=now)
+  fin = [x for x in out if math.isfinite(x)]
+  assert fin and all(b <= a + 1e-9 for a, b in zip(fin, fin[1:], strict=False))
+  assert fin[-1] >= 13.0 * MS_TO_MPH + 5.0 - 1e-6  # eases toward the plan's end speed + 5 mph, no further
+  full = with_extras(stop_model(20.0, 110.0, 0.5), accel=-0.6)
+  out, now = run_stop(p, full, 40, t0=now)
+  assert out[-1] < fin[-1]  # the full stop target takes over once the plan shows the stop
+
+
+def test_stop_early_stage_ignores_bends():
+  p = StopPlanner()
+  out, _ = run_stop(p, with_extras(stop_model(20.0, 150.0, 13.0, yaw_end=0.2), accel=-0.6), 120)
+  assert all(math.isinf(x) for x in out)
+
+
+# ------------------------------------------------------------------ round 9: camera car ahead
+def test_lead_predicted_braking_counts_as_closing():
+  # same speed as us now (25 m/s vs 25), but the model predicts it at 20 m/s in 2 s
+  p = LeadPlanner()
+  out, _ = run_lead(p, [vlead(60.0, 25.0, v2=20.0)] * 40)
+  assert math.isfinite(out[-1])
+  p = LeadPlanner()
+  out, _ = run_lead(p, [vlead(60.0, 25.0, v2=25.5)] * 40)
+  assert all(math.isinf(x) for x in out)
+
+
+def test_lead_in_another_lane_or_brief_is_ignored():
+  p = LeadPlanner()
+  out, _ = run_lead(p, [vlead(60.0, 10.0, y=4.0)] * 100)  # 4 m to the side
+  assert all(math.isinf(x) for x in out)
+  p = LeadPlanner()
+  frames = [vlead(60.0, 10.0) if k % 10 < 7 else NS(leadsV3=[]) for k in range(200)]  # 7 of 10 frames
+  out, _ = run_lead(p, frames)
   assert all(math.isinf(x) for x in out)
