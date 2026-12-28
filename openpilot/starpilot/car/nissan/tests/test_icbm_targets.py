@@ -456,13 +456,13 @@ def with_extras(m, accel=None, lead_prob=None, lead_x=60.0):
 
 
 def test_stop_short_plan_flicker_is_ignored():
-  # 0.65 s bursts of a stop plan with 0.35 s gaps: 13 of 20 frames, below the 14 needed (round 8 acted on 10)
+  # 0.45 s bursts of a stop plan with 0.25 s gaps: 9 of 14 frames, below the 10 needed
   p = StopPlanner()
   stop, go = stop_model(20.0, 110.0, 0.5), stop_model(20.0, 200.0, 20.0)
   out, now = [], SEC
   for k in range(200):
     now += DT
-    out.append(p.update(20.0, stop if k % 20 < 13 else go, None, now, True))
+    out.append(p.update(20.0, stop if k % 14 < 9 else go, None, now, True))
   assert all(math.isinf(x) for x in out)
 
 
@@ -482,12 +482,12 @@ def test_stop_early_stage_needs_the_model_to_want_to_brake_for_2_5_s():
   assert all(math.isinf(x) for x in out)  # no braking wish: nothing
   p = StopPlanner()
   m = with_extras(stop_model(20.0, 150.0, 13.0), accel=-0.6)
-  out, now = run_stop(p, m, 44)
-  assert all(math.isinf(x) for x in out)  # 2.2 s: not yet
+  out, now = run_stop(p, m, 23)
+  assert all(math.isinf(x) for x in out)  # 1.15 s: not yet (needs 24 of 30 frames = 1.2 s)
   out, now = run_stop(p, m, 60, t0=now)
   fin = [x for x in out if math.isfinite(x)]
   assert fin and all(b <= a + 1e-9 for a, b in zip(fin, fin[1:], strict=False))
-  assert fin[-1] >= 13.0 * MS_TO_MPH + 5.0 - 1e-6  # eases toward the plan's end speed + 5 mph, no further
+  assert fin[-1] >= 13.0 * MS_TO_MPH + 2.0 - 1e-6  # eases toward the plan's end speed + 2 mph, no further
   full = with_extras(stop_model(20.0, 110.0, 0.5), accel=-0.6)
   out, now = run_stop(p, full, 40, t0=now)
   assert out[-1] < fin[-1]  # the full stop target takes over once the plan shows the stop

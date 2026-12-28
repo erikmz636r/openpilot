@@ -29,11 +29,11 @@ MODE_ACTIVE = 2
 MS_TO_MPH = 2.2369362920544
 
 # Tap shape in car CRUISE_THROTTLE frames (50 Hz), one frame sent per new car frame (same counter).
-# Panda: press <= 200 ms, >= 100 ms release, <= 5 presses/s. 5 + 8 frames -> at most ~3.8 taps/s.
+# Panda: press <= 200 ms, >= 100 ms release, <= 5 presses/s. 5 + 6 frames (100 + 120 ms = 220 ms) -> ~4.55 taps/s.
 # The release frames are byte-identical copies of the car's own NO_BUTTON frames; they bridge the
 # panda's 60 ms hold-back window after the last SET/RES frame so the ADAS module sees no gap.
 PRESS_FRAMES = 5
-RELEASE_FRAMES = 8
+RELEASE_FRAMES = 6
 
 MIN_SET_MPH = 20               # ProPILOT minimum (CAN 21)
 MIN_SPEED_MS = 3.5             # panda allows > 3.0
@@ -51,7 +51,7 @@ ALERT_NS = 6_000_000_000
 
 # Deadbands (display mph) so the set speed does not bounce around the target.
 DOWN_ERR_MPH = 1.5
-DOWN_HOLD_NS = 250_000_000     # was 500 ms: start slowing for a curve sooner
+DOWN_HOLD_NS = 150_000_000     # was 250 ms: start the first SET- tap sooner for curves/stops
 UP_ERR_MPH = 2.0
 UP_HOLD_NS = 1_500_000_000
 # While a curve is still ahead/under us, going back up needs a clearly higher target for longer

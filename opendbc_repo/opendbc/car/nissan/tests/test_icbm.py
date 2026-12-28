@@ -325,7 +325,7 @@ def test_taps_start_at_once_when_set_is_above_actual_speed():
   t0 = car.t
   car.run(1, target=55)
   first = next(t for t, b, _ in car.sent if b == "SET_BUTTON")
-  assert first - t0 >= 250_000_000
+  assert first - t0 >= 150_000_000
 
 
 def test_no_taps_while_unexpected_change_is_checked():

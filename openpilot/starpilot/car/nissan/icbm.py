@@ -25,7 +25,7 @@ A_LAT_COMFORT = 1.9        # m/s^2
 SET_BRAKE_DECEL = 0.85     # m/s^2, most ProPILOT does for a lowered set speed (measured)
 PLAN_DECEL = 0.6           # m/s^2, planned with margin under SET_BRAKE_DECEL
 BASE_REACTION_S = 1.6      # first tap + ProPILOT starting to brake (~1.5 s lag measured, seg 23)
-TAPS_PER_S = 3.8           # opendbc icbm tap shape (5 + 8 car frames at 50 Hz)
+TAPS_PER_S = 4.5           # opendbc icbm tap shape (5 + 6 car frames at 50 Hz = 4.55 taps/s)
 REACTION_MAX_S = 3.0
 REACTION_S = 1.5           # default when the set speed is not known
 MIN_CURVATURE = 1e-4

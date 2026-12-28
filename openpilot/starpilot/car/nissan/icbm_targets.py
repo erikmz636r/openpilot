@@ -124,9 +124,9 @@ STOP_END_RATIO = 0.35          # model plans to end below 35% of its current spe
 STOP_END_MS = 4.5              # ... or below this
 STOP_SIGN_END_RATIO = 0.6      # with a confirmed stop sign the plan only has to slow this much
 STOP_MAX_YAW = 0.3             # rad over the plan: more is a turn/curve (curve target owns it)
-STOP_WINDOW = 20               # model frames (1 s) of voting; single frames flicker (drive 5 n14)
-STOP_ON_VOTES = 14             # 70% of the window (round 9: 10 let 1-1.5 s plan flickers through; 14 drops 3 of 4 false, keeps 12/14)
-STOP_OFF_VOTES = 6             # <= 30% of the window ...
+STOP_WINDOW = 14               # model frames (0.7 s) of voting; still rejects single-frame flickers
+STOP_ON_VOTES = 10             # ~71% of the window (0.5 s sustained stop plan for faster engagement)
+STOP_OFF_VOTES = 4             # <= 29% of the window ...
 STOP_RELEASE_S = 1.5           # ... for this long to let go (hysteresis)
 STOP_LEAD_MARGIN_M = 15.0
 STOP_LEAD_BRAKE_DIST_M = 100.0  # a car ahead this close that is braking: its stop, not a light
@@ -143,10 +143,10 @@ STOP_EARLY_END_RATIO = 0.7
 STOP_EARLY_TIME_S = 11.0
 STOP_EARLY_ACCEL = -0.3        # m/s^2 modelV2.action.desiredAcceleration
 STOP_EARLY_MAX_YAW = 0.15      # straighter than the full stage: a slow-down before a bend is the curve target's job
-STOP_EARLY_WINDOW = 50         # 2.5 s
-STOP_EARLY_ON_VOTES = 45
-STOP_EARLY_OFF_VOTES = 15
-STOP_EARLY_MARGIN_MPH = 5.0    # early target = plan end speed + this (never below speed - what the slew allows)
+STOP_EARLY_WINDOW = 30         # 1.5 s (was 2.5 s: start easing off ~1 s earlier for red lights)
+STOP_EARLY_ON_VOTES = 24       # 80% of 1.5 s (~1.2 s sustained braking plan)
+STOP_EARLY_OFF_VOTES = 9
+STOP_EARLY_MARGIN_MPH = 2.0    # early target = plan end speed + this (was 5.0: drop closer to end speed)
 
 
 class StopPlanner:
