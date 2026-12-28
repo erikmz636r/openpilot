@@ -9,6 +9,7 @@ from openpilot.system.ui.lib.application import gui_app
 from openpilot.selfdrive.ui.layouts.settings.common import restart_needed_callback
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.starpilot.car.hyundai.aol import ioniq6_alpha_long_available
+from openpilot.starpilot.audio import hazard_alerts as hazard_s
 from openpilot.starpilot.car.nissan import icbm_settings as icbm_s
 from openpilot.starpilot.car.nissan.icbm_settings import (ICBM_KEY, ICBM_MICI_DESCRIPTION, ICBM_MICI_OPTIONS, ICBM_MICI_TITLE,
                                                         read_mode as read_icbm_mode)
@@ -154,6 +155,11 @@ class DeveloperLayoutMici(NavScroller):
     ]
     for item in self._icbm_feature_toggles:
       item.set_enabled(lambda: ui_state.is_offroad())
+    self._hazard_alerts_toggle = BigParamControl(
+      hazard_s.HAZARD_ALERTS_MICI_TITLE, hazard_s.HAZARD_ALERTS_KEY,
+      description=hazard_s.HAZARD_ALERTS_MICI_DESCRIPTION,
+    )
+    self._hazard_alerts_toggle.set_enabled(lambda: ui_state.is_offroad())
     self._debug_mode_toggle = BigParamControl("ui debug mode", "ShowDebugInfo",
                                               toggle_callback=lambda checked: (gui_app.set_show_touches(checked), gui_app.set_show_fps(checked)),
                                               description="Show touch locations and the UI frame rate.")
@@ -173,6 +179,7 @@ class DeveloperLayoutMici(NavScroller):
       self._propilot_long_toggle,
       self._icbm_toggle,
       *self._icbm_feature_toggles,
+      self._hazard_alerts_toggle,
       self._navigation_toggle,
       self._cellular_off_toggle,
     ])
@@ -238,7 +245,7 @@ class DeveloperLayoutMici(NavScroller):
       try:
         raw = ui_state.params.get_bool(key)
       except UnknownKeyName:
-        if key != "NissanProPilotLongDebug" and not key.startswith("NissanRogueIcbm"):
+        if key not in ("NissanProPilotLongDebug", hazard_s.HAZARD_ALERTS_KEY) and not key.startswith("NissanRogueIcbm"):
           raise
         raw = False
       value = (not stock_long_requested(ui_state.params) if key == "AlphaLongitudinalEnabled" and meb_settings_capable(ui_state.CP)

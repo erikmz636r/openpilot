@@ -346,6 +346,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"NissanRogueIcbmStops", {PERSISTENT, BOOL, "0"}},  // Rogue cruise buttons: ease off toward 20 mph for a model stop ahead. Active only.
     {"NissanRogueIcbmHoldSlowing", {PERSISTENT, BOOL, "0"}},  // Rogue cruise buttons: no RES+ taps while slowing for a stop or a car ahead. Active only.
     {"NissanRogueIcbmLead", {PERSISTENT, BOOL, "0"}},  // Rogue cruise buttons: SET- early for a closing car the camera sees. Active only.
+    {"HazardVoiceAlerts", {PERSISTENT, BOOL, "1"}},  // Spoken voice alerts and on-screen graphics for red lights, stop signs, and slowing cars ahead.
     {"DeveloperSidebar", {PERSISTENT, BOOL, "0"}},
     {"ShowBrakeStatus", {PERSISTENT, BOOL, "0"}},
     {"HideDMIcon", {PERSISTENT, BOOL, "0"}},

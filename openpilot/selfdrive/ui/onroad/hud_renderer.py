@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from openpilot.starpilot.ui.raylib import rl
 from openpilot.common.constants import CV
 from openpilot.selfdrive.ui.onroad.exp_button import ExpButton
+from openpilot.selfdrive.ui.onroad.hazard_overlay import HazardOverlay
 from openpilot.selfdrive.ui.onroad.model_source import ModelSource
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.system.ui.lib.application import gui_app, FontWeight
@@ -75,6 +76,7 @@ class HudRenderer(Widget):
 
     self._exp_button: ExpButton = ExpButton(UI_CONFIG.button_size, UI_CONFIG.wheel_icon_size)
     self._model_source = ModelSource(scale=3)
+    self._hazard_overlay = HazardOverlay()
     self._propilot_debug = False
     self._propilot_debug_checked = 0.0
 
@@ -128,6 +130,7 @@ class HudRenderer(Widget):
     self._exp_button.render(rl.Rectangle(button_x, button_y, UI_CONFIG.button_size, UI_CONFIG.button_size))
     self._draw_model_source(rect)
     self._draw_propilot_long(rect)
+    self._hazard_overlay.render(rect)
 
   def _propilot_debug_enabled(self) -> bool:
     now = time.monotonic()

@@ -16,6 +16,15 @@ from openpilot.common.params import Params
 from openpilot.starpilot.aol.wire import INTENT_SERVICE
 from openpilot.starpilot.audio.alert_volume import AUTO, VOLUMES, effective_volume, read_volume
 from openpilot.starpilot.audio.axis_alerts import AxisAlerts
+from openpilot.starpilot.audio.hazard_alerts import (
+  HAZARD_ALERT_IDS,
+  HAZARD_CAR_SLOWING,
+  HAZARD_NONE,
+  HAZARD_RED_LIGHT,
+  HAZARD_STOP_SIGN,
+  HazardAlertDetector,
+  read_hazard_alerts_enabled,
+)
 from openpilot.starpilot.audio.sound_pack import PACK_ROOT, SoundPackLoader, migrate_removed_selection
 
 SAMPLE_RATE = 48000
@@ -56,6 +65,10 @@ sound_list: dict[int, tuple[str, int | None, float]] = {
   AudibleAlert.warningSoft: ("critical.wav", None, MAX_VOLUME),
   AudibleAlert.warningImmediate: ("dm_critical.wav", None, MAX_VOLUME),
   CRITICAL_MAX: ("dm_critical_max.wav", None, MAX_VOLUME),
+
+  HAZARD_RED_LIGHT: ("hazard_red_light.wav", 1, MAX_VOLUME),
+  HAZARD_STOP_SIGN: ("hazard_stop_sign.wav", 1, MAX_VOLUME),
+  HAZARD_CAR_SLOWING: ("hazard_car_slowing.wav", 1, MAX_VOLUME),
 }
 
 ALERT_VOLUME_KEYS = {
@@ -68,6 +81,9 @@ ALERT_VOLUME_KEYS = {
   AudibleAlert.promptDistracted: "PromptDistractedVolume",
   AudibleAlert.warningSoft: "WarningSoftVolume",
   AudibleAlert.warningImmediate: "WarningImmediateVolume",
+  HAZARD_RED_LIGHT: "PromptVolume",
+  HAZARD_STOP_SIGN: "PromptVolume",
+  HAZARD_CAR_SLOWING: "PromptVolume",
 }
 
 def check_selfdrive_timeout_alert(sm):
@@ -107,6 +123,9 @@ class Soundd:
     self.stream_report_at = None
     self.native_audio = None
     self.axis_alerts = AxisAlerts()
+    self.hazard_alerts = HazardAlertDetector()
+    self._hazard_alerts_enabled = True
+    self._hazard_alerts_checked = 0.0
     self._cp_checked = False
     self._refresh_car_fingerprint()
 
@@ -225,18 +244,39 @@ class Soundd:
       self.current_sound = new_alert
       self.current_sound_frame = 0
 
+  def _hazard_enabled(self, now: float) -> bool:
+    if now - getattr(self, "_hazard_alerts_checked", 0.0) > 1.0:
+      self._hazard_alerts_checked = now
+      self._hazard_alerts_enabled = read_hazard_alerts_enabled(getattr(self, "volume_params", None))
+    return getattr(self, "_hazard_alerts_enabled", True)
+
+  def _update_hazard_voice(self, sm, now_ns: int) -> int:
+    detector = getattr(self, "hazard_alerts", None)
+    if detector is None:
+      return HAZARD_NONE
+    state = detector.update_from_sm(sm, now_ns, enabled=self._hazard_enabled(now_ns * 1e-9))
+    return state.voice_alert
+
   def get_audible_alert(self, sm):
+    now_ns = time.monotonic_ns()
+    hazard_voice = self._update_hazard_voice(sm, now_ns)
     if sm.updated['selfdriveState']:
       new_alert = sm['selfdriveState'].alertSound.raw
-      now_ns = time.monotonic_ns()
       new_alert = self.axis_alerts.update(sm, new_alert, now_ns)
-      self.update_alert(new_alert)
+      if new_alert != AudibleAlert.none:
+        self.update_alert(new_alert)
+      elif hazard_voice != HAZARD_NONE and self.current_alert in (AudibleAlert.none, *HAZARD_ALERT_IDS):
+        self.update_alert(hazard_voice)
+      else:
+        self.update_alert(AudibleAlert.none)
     elif check_selfdrive_timeout_alert(sm):
       self.update_alert(AudibleAlert.warningImmediate)
       self.selfdrive_timeout_alert = True
     elif self.selfdrive_timeout_alert:
       self.update_alert(AudibleAlert.none)
       self.selfdrive_timeout_alert = False
+    elif hazard_voice != HAZARD_NONE and self.current_alert in (AudibleAlert.none, *HAZARD_ALERT_IDS):
+      self.update_alert(hazard_voice)
 
   def update_critical_sound(self, now: float) -> None:
     if self.current_alert in (AudibleAlert.warningSoft, AudibleAlert.warningImmediate):
@@ -286,7 +326,13 @@ class Soundd:
     import sounddevice as sd
     micd.patch_sounddevice(sd)
 
-    sm = messaging.SubMaster(['selfdriveState', 'soundPressure', 'aolAxisState', INTENT_SERVICE])
+    _hazard_optional = ['carState', 'modelV2', 'radarState', 'slcVisionObservation']
+    sm = messaging.SubMaster(
+      ['selfdriveState', 'soundPressure', 'aolAxisState', INTENT_SERVICE, *_hazard_optional],
+      ignore_alive=_hazard_optional,
+      ignore_valid=_hazard_optional,
+      ignore_avg_freq=_hazard_optional,
+    )
 
     with self.get_stream(sd) as stream:
       rk = Ratekeeper(20)
