@@ -13,13 +13,13 @@ import math
 HAZARD_ALERTS_KEY = "HazardVoiceAlerts"
 HAZARD_ALERTS_TITLE = "Spoken Road Hazard Alerts"
 HAZARD_ALERTS_DESCRIPTION = (
-  "Speak short voice alerts and show an on-screen warning graphic for an upcoming red light / stop, "
-  "stop sign, or slowing car ahead. Pure UI and audio only; does not change car control. "
+  "Speak short voice alerts and show an on-screen graphic for an upcoming red light / stop, "
+  "green light, stop sign, or slowing car ahead. Pure UI and audio only; does not change car control. "
   "Change only while parked."
 )
 HAZARD_ALERTS_MICI_TITLE = "road hazard alerts"
 HAZARD_ALERTS_MICI_DESCRIPTION = (
-  "Spoken voice alerts and on-screen icons for red lights, stop signs, and slowing cars ahead. "
+  "Spoken voice alerts and on-screen icons for red lights, green lights, stop signs, and slowing cars ahead. "
   "UI and audio only. Change while parked."
 )
 
@@ -28,12 +28,14 @@ HAZARD_NONE = 0
 HAZARD_RED_LIGHT = 101
 HAZARD_STOP_SIGN = 102
 HAZARD_CAR_SLOWING = 103
+HAZARD_GREEN_LIGHT = 104
 
-HAZARD_ALERT_IDS = (HAZARD_CAR_SLOWING, HAZARD_STOP_SIGN, HAZARD_RED_LIGHT)
+HAZARD_ALERT_IDS = (HAZARD_CAR_SLOWING, HAZARD_STOP_SIGN, HAZARD_RED_LIGHT, HAZARD_GREEN_LIGHT)
 HAZARD_SOUND_FILES = {
   HAZARD_RED_LIGHT: "hazard_red_light.wav",
   HAZARD_STOP_SIGN: "hazard_stop_sign.wav",
   HAZARD_CAR_SLOWING: "hazard_car_slowing.wav",
+  HAZARD_GREEN_LIGHT: "hazard_green_light.wav",
 }
 
 # Speed gating (m/s)
@@ -84,10 +86,24 @@ LEAD_TTC_S = 12.0           # reached within 12 s
 LEAD_RELEASE_S = 2.0
 
 # Cooldowns, global spacing, and visual display timing
+# Green light alert (triggers while stopped at a predicted red light once the model clears to go)
+GREEN_LIGHT_MAX_SPEED_MS = 1.0     # <= ~2.2 mph: stationary at light
+GREEN_LIGHT_CLEAR_SPEED_MS = 2.0   # > ~4.5 mph: driver started moving -> clear graphic immediately
+GREEN_LIGHT_REARM_SPEED_MS = 3.0   # > ~6.7 mph: left intersection -> re-arm for next stop
+GREEN_LIGHT_CLOSE_LEAD_M = 20.0    # car stopped right in front -> not at the light line
+GREEN_LIGHT_STOP_VEND_MS = 1.5     # model plans to remain stopped
+GREEN_LIGHT_STOP_XEND_M = 20.0
+GREEN_LIGHT_GO_VEND_MS = 3.5       # model stop cleared -> plans to accelerate forward
+GREEN_LIGHT_GO_XEND_M = 25.0
+GREEN_LIGHT_GO_ACCEL = -0.1
+GREEN_LIGHT_ARM_FRAMES = 10        # 0.5 s at 20 Hz stopped at predicted red light
+GREEN_LIGHT_GO_FRAMES = 6          # 0.3 s at 20 Hz sustained green/go plan
+
 COOLDOWN_S = {
   HAZARD_CAR_SLOWING: 12.0,
   HAZARD_STOP_SIGN: 15.0,
   HAZARD_RED_LIGHT: 15.0,
+  HAZARD_GREEN_LIGHT: 10.0,
 }
 GLOBAL_VOICE_GAP_S = 3.0    # minimum gap between any two spoken hazard alerts
 VISUAL_MIN_HOLD_S = 3.0     # minimum on-screen display duration
@@ -183,6 +199,14 @@ class HazardAlertDetector:
     self._lead_active = False
     self._lead_clear_since = 0
 
+    # Green light (stopped-at-light release) state
+    self._green_stop_frames = 0
+    self._green_go_frames = 0
+    self._green_armed = False
+    self._green_active = False
+    self._green_fired_stop = False
+    self._green_sign_seen = False
+
     # Re-arm latch: once a hazard triggers, it won't re-trigger until it releases
     self._latched: dict[int, bool] = {h: False for h in HAZARD_ALERT_IDS}
     self._last_voiced_ns: dict[int, int] = {h: -10**18 for h in HAZARD_ALERT_IDS}
@@ -259,6 +283,50 @@ class HazardAlertDetector:
       pass
     return False
 
+  @staticmethod
+  def _close_lead(model, lead) -> bool:
+    try:
+      leads = list(model.leadsV3) if model is not None else []
+      if leads:
+        p, x = float(leads[0].prob), float(leads[0].x[0])
+        if math.isfinite(p) and math.isfinite(x) and p >= LEAD_PROB and 0.0 < x < GREEN_LIGHT_CLOSE_LEAD_M:
+          return True
+    except (AttributeError, IndexError, TypeError, ValueError):
+      pass
+    try:
+      if lead is not None and bool(lead.present) and float(lead.modelProb) >= LEAD_PROB:
+        d = float(lead.dRel)
+        if math.isfinite(d) and 0.0 < d < GREEN_LIGHT_CLOSE_LEAD_M:
+          return True
+    except (AttributeError, TypeError, ValueError):
+      pass
+    return False
+
+  def _eval_green_light_model(self, model, lead) -> tuple[bool, bool]:
+    """Returns (model_stopped_at_light, model_go) while stationary."""
+    if model is None or self._close_lead(model, lead):
+      return False, False
+    try:
+      vx = list(model.velocity.x)
+      px = list(model.position.x)
+      if len(vx) < 2 or len(px) != len(vx):
+        return False, False
+      vend, xend = float(vx[-1]), float(px[-1])
+      if not (math.isfinite(vend) and math.isfinite(xend)):
+        return False, False
+      stopped = vend <= GREEN_LIGHT_STOP_VEND_MS and xend <= GREEN_LIGHT_STOP_XEND_M
+      accel_ok = True
+      try:
+        a = float(model.action.desiredAcceleration)
+        if math.isfinite(a):
+          accel_ok = a >= GREEN_LIGHT_GO_ACCEL
+      except (AttributeError, TypeError, ValueError):
+        pass
+      go = vend >= GREEN_LIGHT_GO_VEND_MS and xend >= GREEN_LIGHT_GO_XEND_M and accel_ok
+      return stopped, go
+    except (AttributeError, IndexError, TypeError, ValueError):
+      return False, False
+
   def _eval_model_stop(self, v_ego: float, model, lead) -> tuple[bool, bool]:
     if model is None or v_ego < RED_LIGHT_MIN_SPEED_MS:
       return False, False
@@ -291,6 +359,80 @@ class HazardAlertDetector:
     except (AttributeError, IndexError, TypeError, ValueError):
       return False, False
 
+  def _update_green_light(
+    self,
+    v_ego: float,
+    model,
+    lead,
+    sign_conf: float,
+    ok: bool,
+    step_model: bool,
+    gas_pressed: bool,
+    in_drive: bool,
+  ) -> None:
+    if not ok or not math.isfinite(v_ego) or not in_drive:
+      self._green_stop_frames = 0
+      self._green_go_frames = 0
+      self._green_armed = False
+      self._green_active = False
+      if not in_drive:
+        self._green_fired_stop = False
+        self._green_sign_seen = False
+        self._latched[HAZARD_GREEN_LIGHT] = False
+      return
+
+    # Driver started moving -> clear green light visual/state immediately
+    if gas_pressed or v_ego > GREEN_LIGHT_CLEAR_SPEED_MS:
+      self._green_stop_frames = 0
+      self._green_go_frames = 0
+      self._green_armed = False
+      self._green_active = False
+      if self._visual_hazard == HAZARD_GREEN_LIGHT:
+        self._visual_hazard = HAZARD_NONE
+        self._visual_until_ns = 0
+      if v_ego >= GREEN_LIGHT_REARM_SPEED_MS:
+        self._green_fired_stop = False
+        self._green_sign_seen = False
+        self._latched[HAZARD_GREEN_LIGHT] = False
+      return
+
+    # Track whether a stop sign was present while approaching/stopping (stop signs never turn green)
+    if (math.isfinite(sign_conf) and sign_conf >= STOP_SIGN_CONF) or self._sign_active:
+      self._green_sign_seen = True
+
+    stationary = v_ego <= GREEN_LIGHT_MAX_SPEED_MS and not gas_pressed
+    if not stationary or self._green_fired_stop or self._green_sign_seen:
+      self._green_stop_frames = 0
+      self._green_go_frames = 0
+      self._green_armed = False
+      return
+
+    if not step_model:
+      return
+
+    model_stopped, model_go = self._eval_green_light_model(model, lead)
+    if not self._green_armed:
+      if model_stopped:
+        self._green_stop_frames += 1
+        if self._green_stop_frames >= GREEN_LIGHT_ARM_FRAMES:
+          self._green_armed = True
+          self._green_go_frames = 0
+      else:
+        self._green_stop_frames = 0
+    else:
+      if model_go:
+        self._green_go_frames += 1
+        if self._green_go_frames >= GREEN_LIGHT_GO_FRAMES:
+          self._green_active = True
+          self._green_fired_stop = True
+          self._green_armed = False
+      elif model_stopped:
+        self._green_go_frames = 0
+      elif self._close_lead(model, lead):
+        self._green_armed = False
+        self._green_stop_frames = 0
+        self._green_go_frames = 0
+
   def _update_votes(
     self,
     v_ego: float,
@@ -301,7 +443,11 @@ class HazardAlertDetector:
     ok: bool,
     step_model: bool = True,
     step_sign: bool = True,
+    gas_pressed: bool = False,
+    in_drive: bool = True,
   ) -> None:
+    self._update_green_light(v_ego, model, lead, sign_conf, ok, step_model, gas_pressed, in_drive)
+
     if not ok or not math.isfinite(v_ego) or v_ego < RESET_SPEED_MS:
       self._sign_votes.clear()
       self._stop_votes.clear()
@@ -313,7 +459,7 @@ class HazardAlertDetector:
       self._sign_clear_since = 0
       self._stop_clear_since = 0
       self._lead_clear_since = 0
-      for h in HAZARD_ALERT_IDS:
+      for h in (HAZARD_CAR_SLOWING, HAZARD_STOP_SIGN, HAZARD_RED_LIGHT):
         self._latched[h] = False
       return
 
@@ -387,6 +533,8 @@ class HazardAlertDetector:
       active.append(HAZARD_STOP_SIGN)
     if self._stop_active and not self._sign_active:
       active.append(HAZARD_RED_LIGHT)
+    if self._green_active:
+      active.append(HAZARD_GREEN_LIGHT)
 
     voice_alert = HAZARD_NONE
     global_ok = (now_ns - self._last_any_voice_ns) >= int(GLOBAL_VOICE_GAP_S * 1e9)
@@ -439,11 +587,16 @@ class HazardAlertDetector:
     now_ns: int,
     ok: bool = True,
     enabled: bool = True,
+    gas_pressed: bool = False,
+    in_drive: bool = True,
   ) -> HazardState:
     if not enabled:
       self.reset()
       return HazardState()
-    self._update_votes(v_ego, model, lead, sign_conf, now_ns, ok=ok, step_model=True, step_sign=True)
+    self._update_votes(
+      v_ego, model, lead, sign_conf, now_ns,
+      ok=ok, step_model=True, step_sign=True, gas_pressed=gas_pressed, in_drive=in_drive,
+    )
     return self._finalize_state(now_ns, enabled=True)
 
   def update_from_sm(self, sm, now_ns: int, enabled: bool = True) -> HazardState:
@@ -458,7 +611,11 @@ class HazardAlertDetector:
         self._update_votes(0.0, None, None, 0.0, now_ns, ok=False)
         return self._finalize_state(now_ns, enabled=True)
 
-      v_ego = float(sm["carState"].vEgo)
+      car_state = sm["carState"]
+      v_ego = float(car_state.vEgo)
+      gas_pressed = bool(getattr(car_state, "gasPressed", False))
+      gear = str(getattr(car_state, "gearShifter", "drive"))
+      in_drive = gear not in ("park", "reverse", "neutral")
       model = sm["modelV2"] if model_ok else None
       radar_ok = _service_fresh(sm, "radarState", now_ns)
       lead = sm["radarState"].leadOne if radar_ok else None
@@ -484,6 +641,8 @@ class HazardAlertDetector:
         ok=car_ok and (model_ok or sign_conf > 0.0),
         step_model=step_model,
         step_sign=step_sign,
+        gas_pressed=gas_pressed,
+        in_drive=in_drive,
       )
       return self._finalize_state(now_ns, enabled=True)
     except Exception:

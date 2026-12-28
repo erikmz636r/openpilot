@@ -6,6 +6,7 @@ import time
 
 from openpilot.starpilot.audio.hazard_alerts import (
   HAZARD_CAR_SLOWING,
+  HAZARD_GREEN_LIGHT,
   HAZARD_NONE,
   HAZARD_RED_LIGHT,
   HAZARD_STOP_SIGN,
@@ -45,6 +46,29 @@ def _draw_red_light_icon(cx: float, cy: float, size: float, alpha: float) -> Non
   # Dim amber & green lamps
   rl.draw_circle(int(cx), int(mid_y), lamp_r * 0.88, _rgba(90, 68, 24, 220, alpha))
   rl.draw_circle(int(cx), int(bot_y), lamp_r * 0.88, _rgba(28, 72, 44, 220, alpha))
+
+
+def _draw_green_light_icon(cx: float, cy: float, size: float, alpha: float) -> None:
+  """Crisp traffic-light housing with glowing green bottom lamp."""
+  w = size * 0.56
+  h = size * 0.96
+  housing = rl.Rectangle(cx - w / 2, cy - h / 2, w, h)
+  rl.draw_rectangle_rounded(housing, 0.30, 8, _rgba(24, 24, 28, 255, alpha))
+  rl.draw_rectangle_rounded_lines_ex(housing, 0.30, 8, 3, _rgba(210, 215, 222, 230, alpha))
+
+  lamp_r = w * 0.28
+  top_y = cy - h * 0.29
+  mid_y = cy
+  bot_y = cy + h * 0.29
+
+  # Dim red & amber lamps
+  rl.draw_circle(int(cx), int(top_y), lamp_r * 0.88, _rgba(82, 28, 28, 220, alpha))
+  rl.draw_circle(int(cx), int(mid_y), lamp_r * 0.88, _rgba(90, 68, 24, 220, alpha))
+
+  # Glowing green bottom lamp
+  rl.draw_circle(int(cx), int(bot_y), lamp_r * 1.45, _rgba(46, 224, 108, 105, alpha))
+  rl.draw_circle(int(cx), int(bot_y), lamp_r, _rgba(42, 218, 104, 255, alpha))
+  rl.draw_circle(int(cx - lamp_r * 0.25), int(bot_y - lamp_r * 0.25), lamp_r * 0.28, _rgba(205, 255, 220, 210, alpha))
 
 
 def _draw_stop_sign_icon(cx: float, cy: float, size: float, alpha: float, font: rl.Font) -> None:
@@ -117,6 +141,7 @@ HAZARD_SPECS = {
   HAZARD_RED_LIGHT: ("RED LIGHT", "UP AHEAD", (235, 58, 52)),
   HAZARD_STOP_SIGN: ("STOP SIGN", "AHEAD", (228, 42, 48)),
   HAZARD_CAR_SLOWING: ("CAR SLOWING", "AHEAD", (255, 178, 36)),
+  HAZARD_GREEN_LIGHT: ("GREEN LIGHT", "GO", (46, 218, 108)),
 }
 
 
@@ -186,6 +211,8 @@ class HazardOverlay:
       _draw_stop_sign_icon(icon_cx, icon_cy, icon_size, alpha, self._font_bold)
     elif state.visual_hazard == HAZARD_CAR_SLOWING:
       _draw_car_slowing_icon(icon_cx, icon_cy, icon_size, alpha)
+    elif state.visual_hazard == HAZARD_GREEN_LIGHT:
+      _draw_green_light_icon(icon_cx, icon_cy, icon_size, alpha)
 
     # Draw bold title + subtitle on the right
     text_x = pill_x + pad_x + icon_size + gap_x

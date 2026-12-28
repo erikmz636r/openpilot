@@ -12,7 +12,10 @@ from openpilot.starpilot.audio.hazard_alerts import (
   GLOBAL_VOICE_GAP_S,
   HAZARD_ALERT_IDS,
   HAZARD_ALERTS_KEY,
+  GREEN_LIGHT_ARM_FRAMES,
+  GREEN_LIGHT_GO_FRAMES,
   HAZARD_CAR_SLOWING,
+  HAZARD_GREEN_LIGHT,
   HAZARD_NONE,
   HAZARD_RED_LIGHT,
   HAZARD_SOUND_FILES,
@@ -342,9 +345,96 @@ def test_soundd_safety_priority_contract():
   """Verify soundd.py logic: openpilot alerts always preempt hazards, and hazards never preempt openpilot alerts."""
   source = (Path(__file__).resolve().parents[3] / "selfdrive/ui/soundd.py").read_text()
   # Verify all 3 hazard IDs are registered in sound_list and ALERT_VOLUME_KEYS
-  for name in ("HAZARD_RED_LIGHT", "HAZARD_STOP_SIGN", "HAZARD_CAR_SLOWING"):
+  for name in ("HAZARD_RED_LIGHT", "HAZARD_STOP_SIGN", "HAZARD_CAR_SLOWING", "HAZARD_GREEN_LIGHT"):
     assert f"{name}:" in source
   # Verify openpilot alert check runs before hazard voice selection in get_audible_alert
   idx_new = source.index("if new_alert != AudibleAlert.none:")
   idx_haz = source.index("elif hazard_voice != HAZARD_NONE and self.current_alert in (AudibleAlert.none, *HAZARD_ALERT_IDS):")
   assert idx_new < idx_haz
+
+
+def test_green_light_triggers_while_stopped_and_clears_on_gas():
+  det = HazardAlertDetector()
+  t = 10 * NS
+  stopped_m = _model(v0=0.0, vend=0.2, xend=4.0, desired_accel=-0.4)
+  go_m = _model(v0=0.0, vend=8.0, xend=45.0, desired_accel=0.6)
+
+  # Arm while stationary at predicted red light
+  for _ in range(GREEN_LIGHT_ARM_FRAMES):
+    st = det.update(0.0, stopped_m, None, 0.0, t)
+    assert st.voice_alert == HAZARD_NONE
+    t += DT_NS
+
+  # Model stop clears -> fires GREEN_LIGHT after GREEN_LIGHT_GO_FRAMES
+  voiced = []
+  for _ in range(GREEN_LIGHT_GO_FRAMES + 3):
+    st = det.update(0.0, go_m, None, 0.0, t)
+    if st.voice_alert:
+      voiced.append(st.voice_alert)
+    t += DT_NS
+  assert voiced == [HAZARD_GREEN_LIGHT]
+  assert st.visual_hazard == HAZARD_GREEN_LIGHT
+  assert st.visual_alpha == 1.0
+
+  # Does not re-fire during the same stop even if model flickers back to stopped then go
+  t += int((COOLDOWN_S[HAZARD_GREEN_LIGHT] + 2.0) * NS)
+  for _ in range(GREEN_LIGHT_ARM_FRAMES):
+    assert det.update(0.0, stopped_m, None, 0.0, t).voice_alert == HAZARD_NONE
+    t += DT_NS
+  for _ in range(GREEN_LIGHT_GO_FRAMES + 2):
+    assert det.update(0.0, go_m, None, 0.0, t).voice_alert == HAZARD_NONE
+    t += DT_NS
+
+  # Driver presses gas -> visual clears immediately
+  st_gas = det.update(0.5, go_m, None, 0.0, t, gas_pressed=True)
+  assert st_gas.visual_hazard == HAZARD_NONE
+
+  # Drive away (>= 3 m/s), then stop at a new light past cooldown -> re-arms and fires again
+  det.update(10.0, go_m, None, 0.0, t + DT_NS)
+  t += int((COOLDOWN_S[HAZARD_GREEN_LIGHT] + 2.0) * NS)
+  for _ in range(GREEN_LIGHT_ARM_FRAMES):
+    det.update(0.0, stopped_m, None, 0.0, t)
+    t += DT_NS
+  fired = HAZARD_NONE
+  for _ in range(GREEN_LIGHT_GO_FRAMES):
+    st = det.update(0.0, go_m, None, 0.0, t)
+    if st.voice_alert:
+      fired = st.voice_alert
+    t += DT_NS
+  assert fired == HAZARD_GREEN_LIGHT
+
+
+def test_green_light_suppressed_by_stop_sign_close_lead_or_park():
+  stopped_m = _model(v0=0.0, vend=0.2, xend=4.0, desired_accel=-0.4)
+  go_m = _model(v0=0.0, vend=8.0, xend=45.0, desired_accel=0.6)
+
+  # 1. Stop sign seen -> never fires green light
+  det1 = HazardAlertDetector()
+  t = 10 * NS
+  for _ in range(GREEN_LIGHT_ARM_FRAMES):
+    det1.update(0.0, stopped_m, None, 0.85, t)
+    t += DT_NS
+  for _ in range(GREEN_LIGHT_GO_FRAMES + 2):
+    assert det1.update(0.0, go_m, None, 0.0, t).voice_alert == HAZARD_NONE
+    t += DT_NS
+
+  # 2. Close stopped lead car -> never fires green light
+  det2 = HazardAlertDetector()
+  t = 10 * NS
+  close_stopped = _model(v0=0.0, vend=0.2, xend=4.0, leads=[_cam_lead(prob=0.9, x=8.0, v0=0.0)])
+  for _ in range(GREEN_LIGHT_ARM_FRAMES):
+    det2.update(0.0, close_stopped, None, 0.0, t)
+    t += DT_NS
+  for _ in range(GREEN_LIGHT_GO_FRAMES + 2):
+    assert det2.update(0.0, go_m, None, 0.0, t).voice_alert == HAZARD_NONE
+    t += DT_NS
+
+  # 3. Not in drive (park/reverse) -> never fires green light
+  det3 = HazardAlertDetector()
+  t = 10 * NS
+  for _ in range(GREEN_LIGHT_ARM_FRAMES):
+    det3.update(0.0, stopped_m, None, 0.0, t, in_drive=False)
+    t += DT_NS
+  for _ in range(GREEN_LIGHT_GO_FRAMES + 2):
+    assert det3.update(0.0, go_m, None, 0.0, t, in_drive=False).voice_alert == HAZARD_NONE
+    t += DT_NS

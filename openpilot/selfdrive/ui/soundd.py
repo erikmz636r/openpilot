@@ -19,6 +19,7 @@ from openpilot.starpilot.audio.axis_alerts import AxisAlerts
 from openpilot.starpilot.audio.hazard_alerts import (
   HAZARD_ALERT_IDS,
   HAZARD_CAR_SLOWING,
+  HAZARD_GREEN_LIGHT,
   HAZARD_NONE,
   HAZARD_RED_LIGHT,
   HAZARD_STOP_SIGN,
@@ -69,6 +70,7 @@ sound_list: dict[int, tuple[str, int | None, float]] = {
   HAZARD_RED_LIGHT: ("hazard_red_light.wav", 1, MAX_VOLUME),
   HAZARD_STOP_SIGN: ("hazard_stop_sign.wav", 1, MAX_VOLUME),
   HAZARD_CAR_SLOWING: ("hazard_car_slowing.wav", 1, MAX_VOLUME),
+  HAZARD_GREEN_LIGHT: ("hazard_green_light.wav", 1, MAX_VOLUME),
 }
 
 ALERT_VOLUME_KEYS = {
@@ -84,6 +86,7 @@ ALERT_VOLUME_KEYS = {
   HAZARD_RED_LIGHT: "PromptVolume",
   HAZARD_STOP_SIGN: "PromptVolume",
   HAZARD_CAR_SLOWING: "PromptVolume",
+  HAZARD_GREEN_LIGHT: "PromptVolume",
 }
 
 def check_selfdrive_timeout_alert(sm):
